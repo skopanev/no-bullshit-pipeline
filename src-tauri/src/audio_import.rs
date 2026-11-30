@@ -12,6 +12,7 @@ use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoderBuilder};
 mod native;
 #[cfg(target_os = "macos")]
 pub(crate) mod promised;
+mod wav;
 
 const AUDIO_EXTENSIONS: &[&str] = &["wav", "mp3", "m4a", "aac", "flac", "ogg", "qta"];
 
@@ -42,8 +43,8 @@ async fn import_path(path: PathBuf) -> Result<RecordingMetadata, String> {
         let _permit = _slot;
         import_into(&path, &storage::get_data_dir())
     })
-        .await
-        .map_err(|e| format!("Audio import failed: {e}"))?
+    .await
+    .map_err(|e| format!("Audio import failed: {e}"))?
 }
 
 fn import_into(source: &Path, data_dir: &Path) -> Result<RecordingMetadata, String> {
@@ -73,7 +74,18 @@ fn import_into(source: &Path, data_dir: &Path) -> Result<RecordingMetadata, Stri
     let audio = if extension == "qta" || extension == "m4a" {
         native::encode_qta(&original, &mix)?
     } else {
-        encode_mix(&original, &mix)?
+        let file = File::open(&original).map_err(|e| e.to_string())?;
+        if extension == "wav" {
+            let len = file.metadata().map_err(|e| e.to_string())?.len();
+            let input = wav::WavInput::new(file).map_err(|e| e.to_string())?;
+            let decoder = Decoder::builder()
+                .with_data(input)
+                .with_byte_len(len)
+                .build();
+            encode_mix(decoder, &mix)?
+        } else {
+            encode_mix(Decoder::try_from(file), &mix)?
+        }
     };
 
     let metadata = RecordingMetadata {
@@ -109,9 +121,11 @@ fn import_into(source: &Path, data_dir: &Path) -> Result<RecordingMetadata, Stri
     Ok(metadata)
 }
 
-fn encode_mix(source: &Path, output: &Path) -> Result<AudioInfo, String> {
-    let file = File::open(source).map_err(|e| e.to_string())?;
-    let mut decoder = Decoder::try_from(file)
+fn encode_mix(
+    decoder: Result<impl Source, rodio::decoder::DecoderError>,
+    output: &Path,
+) -> Result<AudioInfo, String> {
+    let mut decoder = decoder
         .map_err(|e| format!("Cannot decode audio (unsupported codec or damaged file): {e}"))?;
     let channels = decoder.channels().get();
     let rate = decoder.sample_rate().get();
@@ -209,6 +223,63 @@ mod tests {
                 serde_json::from_slice(&fs::read(dir.join("metadata.json")).unwrap()).unwrap();
             assert_eq!(saved.id, meta.id);
         }
+    }
+
+    fn assert_voice_wav_import(source: &Path, frames: usize) {
+        let data = tempfile::tempdir().unwrap();
+        let meta = import_into(source, data.path()).unwrap();
+        let audio = meta.audio.mix.unwrap();
+        assert_eq!(audio.channels, 1);
+        assert_eq!(audio.sample_rate, 48_000);
+        assert_eq!(audio.duration_sec, frames as f64 / 48_000.0);
+        let dir = data.path().join(meta.id);
+        let mut decoded = Decoder::try_from(File::open(dir.join(audio.file)).unwrap()).unwrap();
+        assert!(decoded.any(|sample| sample.abs() > 0.001));
+        assert_eq!(
+            fs::read(dir.join("source.wav")).unwrap(),
+            fs::read(source).unwrap()
+        );
+    }
+
+    #[test]
+    fn imports_voice_recorder_ima_adpcm_wav() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("20260101120000.WAV");
+        // VOICE puts a padded 484-byte fmt chunk before 1024-byte IMA blocks.
+        // No private recording or external encoder is needed for this fixture.
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((512u32 + 3 * 1024 - 8).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(484u32.to_le_bytes());
+        wav.extend(0x0011u16.to_le_bytes()); // IMA ADPCM
+        wav.extend(1u16.to_le_bytes()); // mono
+        wav.extend(48_000u32.to_le_bytes());
+        wav.extend(24_000u32.to_le_bytes());
+        wav.extend(1024u16.to_le_bytes()); // block size
+        wav.extend(4u16.to_le_bytes()); // bits per sample
+        wav.extend(2u16.to_le_bytes()); // extra format bytes
+        wav.extend(2041u16.to_le_bytes()); // samples per block
+        wav.resize(504, 0);
+        wav.extend(b"data");
+        wav.extend((3u32 * 1024).to_le_bytes());
+        for predictor in [8192i16, -8192, 8192] {
+            wav.extend(predictor.to_le_bytes());
+            wav.extend([0; 1022]);
+        }
+        fs::write(&source, wav).unwrap();
+        assert_voice_wav_import(&source, 3 * 2041);
+    }
+
+    #[test]
+    fn real_voice_wav_import_preserves_full_duration() {
+        let Some(source) = std::env::var_os("NBP_TEST_VOICE_WAV") else {
+            return;
+        };
+        let frames = std::env::var("NBP_TEST_VOICE_WAV_FRAMES")
+            .expect("Set the expected count of decoded samples")
+            .parse()
+            .unwrap();
+        assert_voice_wav_import(Path::new(&source), frames);
     }
 
     #[test]

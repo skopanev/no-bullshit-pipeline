@@ -1,6 +1,6 @@
 [package]
 name = "nbp"
-version = "0.7.9"
+version = "0.7.10"
 description = "A Tauri App"
 authors = ["sk"]
 edition = "2024"
@@ -51,7 +51,7 @@ log = "0.4.33"
 reqwest = { version = "0.13", features = ["json", "blocking", "rustls", "stream", "multipart", "query", "form"] }
 futures-util = "0.3.34"
 tokio = { version = "1.53", features = ["fs", "io-util", "sync", "time", "process"] }
-rodio = { version = "0.22", features = ["vorbis"] }
+rodio = { version = "0.22", features = ["vorbis", "symphonia-adpcm"] }
 lazy_static = "1.5"
 serde_yaml = "0.9"
 libc = "0.2"

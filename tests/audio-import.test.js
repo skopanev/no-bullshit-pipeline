@@ -88,13 +88,14 @@ test('native file events toggle the overlay; Escape and navigation clear it', as
 });
 
 test('drop imports and transcribes without resetting a live recording or invoking pipelines', async () => {
+  const path = '/Volumes/VOICE/RECORD/VOICE/20260101120000.wav';
   state.setIsRecording(true);
   await initAudioImport();
-  await nativeHandler({ payload: { type: 'drop', paths: ['/tmp/demo.wav'] } });
+  await nativeHandler({ payload: { type: 'drop', paths: [path] } });
   await Bun.sleep(0);
   expect(invokeCalls).toEqual([
-    ['import_audio_file', { path: '/tmp/demo.wav' }],
-    ['transcribe_recording', { recordingId: '/tmp/demo.wav' }],
+    ['import_audio_file', { path }],
+    ['transcribe_recording', { recordingId: path }],
   ]);
   expect(state.isRecording).toBe(true);
   expect(overlay.hidden).toBe(true);
