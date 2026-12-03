@@ -1114,7 +1114,11 @@ static TRAY_STATUS_ITEM: std::sync::Mutex<Option<tauri::menu::MenuItem<tauri::Wr
     std::sync::Mutex::new(None);
 
 fn remember_tray_status(item: Option<&tauri::menu::MenuItem<tauri::Wry>>) {
-    *TRAY_STATUS_ITEM.lock().unwrap_or_else(|e| e.into_inner()) = item.cloned();
+    let previous = {
+        let mut slot = TRAY_STATUS_ITEM.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *slot, item.cloned())
+    };
+    drop(previous);
 }
 
 fn elapsed_label(started_at: std::time::Instant) -> String {
@@ -1426,13 +1430,16 @@ fn update_tray_capture_display(app: &tauri::AppHandle) {
         CaptureActivity::Idle => (None, "NBP"),
     };
 
-    if let Some(text) = status
-        && let Some(item) = TRAY_STATUS_ITEM
+    if let Some(text) = status {
+        // set_text synchronously waits for the UI thread when called from a
+        // worker. The UI pulse also reads this slot; never wait with it locked.
+        let item = TRAY_STATUS_ITEM
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-    {
-        let _ = item.set_text(text);
+            .clone();
+        if let Some(item) = item {
+            let _ = item.set_text(text);
+        }
     }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_tooltip(Some(tooltip));

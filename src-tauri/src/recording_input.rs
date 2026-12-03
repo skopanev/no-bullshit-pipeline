@@ -66,7 +66,11 @@ pub(crate) fn tray_active_item(
     let item = tauri::menu::MenuItemBuilder::with_id("recording-mic-active", active_label(app))
         .enabled(false)
         .build(app)?;
-    *TRAY_MIC.lock().unwrap_or_else(|e| e.into_inner()) = Some(item.clone());
+    let previous = TRAY_MIC
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(item.clone());
+    drop(previous);
     Ok(item)
 }
 
@@ -86,11 +90,14 @@ pub(crate) fn update_tray_meter(app: &tauri::AppHandle) {
         capture_coordinator::snapshot(),
         capture_coordinator::CaptureActivity::Recording { .. }
     ) {
-        if let Some(item) = TRAY_MIC.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        // Tauri waits for the UI thread in set_text; release the meter slot first.
+        let item = TRAY_MIC.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(item) = item {
             let _ = item.set_text(active_label(app));
         }
     } else {
-        TRAY_MIC.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let previous = TRAY_MIC.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(previous);
     }
 }
 
